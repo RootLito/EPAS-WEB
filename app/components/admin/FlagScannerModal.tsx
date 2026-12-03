@@ -8,8 +8,6 @@ import {
   CheckCircle2,
   AlertCircle,
   Loader2,
-  Volume2,
-  RefreshCw,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import {
@@ -24,39 +22,13 @@ interface FlagScannerModalProps {
   onScanSuccess?: () => void;
 }
 
-type ScanMode = "hardware" | "camera";
-
-// Audio feedback helper (plays a quick check-in beep)
-function playBeep(success = true) {
-  try {
-    const ctx = new (
-      window.AudioContext || (window as any).webkitAudioContext
-    )();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = success ? "sine" : "sawtooth";
-    osc.frequency.setValueAtTime(success ? 880 : 300, ctx.currentTime); // High pitch or low buzz
-    gain.gain.setValueAtTime(0.15, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.2);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.2);
-  } catch (e) {
-    // Audio might be blocked until user interacts
-  }
-}
-
 export function FlagScannerModal({
   isOpen,
   onClose,
   ceremonyType,
   onScanSuccess,
 }: FlagScannerModalProps) {
-  // Device detection: default to camera on mobile, barcode reader on computer
-  const [activeTab, setActiveTab] = useState<ScanMode>("hardware");
+  const [activeTab, setActiveTab] = useState<"hardware" | "camera">("hardware");
   const [isProcessing, setIsProcessing] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
@@ -67,40 +39,34 @@ export function FlagScannerModal({
   // Hardware Scanner State
   const [barcodeInput, setBarcodeInput] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
-  const hardwareBuffer = useRef<string>("");
-  const lastKeyTime = useRef<number>(0);
 
-  // Camera Scanner Reference
-  const qrScannerRef = useRef<any>(null);
-  const isScannerRunning = useRef(false);
+  // Camera Elements
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const animationFrameId = useRef<number | null>(null);
 
-  // 1. Automatic Device Detection
+  // 1. Auto-detect Phone vs Computer
   useEffect(() => {
     if (typeof window !== "undefined") {
-      const userAgent =
-        navigator.userAgent || navigator.vendor || (window as any).opera;
       const isMobile =
-        /android|iphone|ipad|ipod|blackberry|iemobile|opera mini/i.test(
-          userAgent.toLowerCase(),
-        ) ||
+        /android|iphone|ipad|ipod/i.test(navigator.userAgent) ||
         (navigator.maxTouchPoints > 1 && window.innerWidth < 768);
-
       setActiveTab(isMobile ? "camera" : "hardware");
     }
   }, [isOpen]);
 
-  // Keep focus on input for Hardware USB Scanner
+  // Keep input focused when in Hardware mode
   useEffect(() => {
     if (isOpen && activeTab === "hardware") {
       setTimeout(() => inputRef.current?.focus(), 150);
     }
   }, [isOpen, activeTab]);
 
-  // 2. Attendance Processing Logic
+  // 2. Attendance Processor
   const handleProcessScan = useCallback(
-    async (scannedCode: string) => {
-      const code = scannedCode.trim();
-      if (!code || isProcessing) return;
+    async (code: string) => {
+      const cleanCode = code.trim();
+      if (!cleanCode || isProcessing) return;
 
       setIsProcessing(true);
       setFeedback(null);
@@ -110,32 +76,28 @@ export function FlagScannerModal({
         const today = new Date().toISOString().split("T")[0];
         const currentTime = new Date().toTimeString().split(" ")[0];
 
-        // 1. Look up user by code
         const { data: user, error: userErr } = await supabase
           .from("users")
           .select("*")
-          .eq("code", code)
+          .eq("code", cleanCode)
           .maybeSingle();
 
         if (userErr || !user) {
-          playBeep(false);
           setFeedback({
             type: "error",
             message: "User Not Found",
-            subtext: `No profile matches barcode: ${code}`,
+            subtext: `No profile matches barcode: ${cleanCode}`,
           });
           return;
         }
 
-        // 2. Check if already scanned today
         const existing = await checkExistingFlagAttendance(
           user.id,
           ceremonyType,
-          today,
+          today
         );
 
         if (existing) {
-          playBeep(false);
           setFeedback({
             type: "error",
             message: "Already Scanned",
@@ -144,7 +106,6 @@ export function FlagScannerModal({
           return;
         }
 
-        // 3. Determine Status (On Time / Late / Present)
         let status = "Present";
         const [hours, mins] = currentTime.split(":").map(Number);
         if (
@@ -154,7 +115,6 @@ export function FlagScannerModal({
           status = "Late";
         }
 
-        // 4. Record attendance
         await recordFlagAttendance({
           client_id: user.id,
           code: user.code,
@@ -164,7 +124,6 @@ export function FlagScannerModal({
           scan_time: currentTime,
         });
 
-        playBeep(true);
         setFeedback({
           type: "success",
           message: `${user.fullname}`,
@@ -173,7 +132,6 @@ export function FlagScannerModal({
 
         onScanSuccess?.();
       } catch (err: any) {
-        playBeep(false);
         setFeedback({
           type: "error",
           message: "Scan Failed",
@@ -187,112 +145,107 @@ export function FlagScannerModal({
         }
       }
     },
-    [ceremonyType, isProcessing, activeTab, onScanSuccess],
+    [ceremonyType, isProcessing, activeTab, onScanSuccess]
   );
 
-  // 3. Hardware USB Scanner Listener (HID rapid keystrokes)
-  useEffect(() => {
-    if (!isOpen || activeTab !== "hardware") return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't intercept if user is typing elsewhere
-      if (
-        document.activeElement &&
-        document.activeElement.tagName === "INPUT" &&
-        document.activeElement !== inputRef.current
-      ) {
-        return;
-      }
-
-      const now = Date.now();
-      const diff = now - lastKeyTime.current;
-      lastKeyTime.current = now;
-
-      // Barcode scanners usually fire keys within 50ms of each other
-      if (e.key === "Enter") {
-        if (hardwareBuffer.current.length > 2) {
-          e.preventDefault();
-          handleProcessScan(hardwareBuffer.current);
-          hardwareBuffer.current = "";
-        }
-      } else if (e.key.length === 1) {
-        if (diff > 100) {
-          // If typed slowly, reset buffer
-          hardwareBuffer.current = e.key;
-        } else {
-          hardwareBuffer.current += e.key;
-        }
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, activeTab, handleProcessScan]);
-
-  // 4. Camera Scanner Lifecycle (Html5Qrcode)
+  // 3. Fast Native Barcode Detection Loop (No external libraries)
   useEffect(() => {
     if (!isOpen || activeTab !== "camera") {
-      stopCameraScanner();
+      stopCamera();
       return;
     }
 
-    let isMounted = true;
+    let isRunning = true;
 
-    const startScanner = async () => {
+    const startNativeCamera = async () => {
       try {
-        const { Html5Qrcode } = await import("html5-qrcode");
-        if (!isMounted) return;
+        if (!("BarcodeDetector" in window)) {
+          throw new Error(
+            "Native BarcodeDetector is not supported in this browser. Please use Chrome on Android or enable Barcode Detection in Safari Advanced Settings."
+          );
+        }
 
-        const scannerId = "reader-element";
-        const scanner = new Html5Qrcode(scannerId);
-        qrScannerRef.current = scanner;
+        // @ts-ignore - native browser API
+        const detector = new window.BarcodeDetector({
+          formats: ["code_128", "code_39", "ean_13", "upc_a", "qr_code"],
+        });
 
-        const config = {
-          fps: 10,
-          qrbox: { width: 250, height: 250 },
-          aspectRatio: 1.0,
-        };
-
-        await scanner.start(
-          { facingMode: "environment" }, // Back camera on mobile
-          config,
-          (decodedText) => {
-            if (!isProcessing) {
-              handleProcessScan(decodedText);
-            }
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: "environment" },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
           },
-          undefined,
-        );
-        isScannerRunning.current = true;
-      } catch (err) {
-        console.warn("Camera start error:", err);
+          audio: false,
+        });
+
+        streamRef.current = stream;
+
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play();
+
+          // 60fps Native Loop
+          const renderLoop = async () => {
+            if (!isRunning) return;
+
+            if (
+              videoRef.current &&
+              videoRef.current.readyState >= 2 &&
+              !isProcessing
+            ) {
+              try {
+                const barcodes = await detector.detect(videoRef.current);
+                if (barcodes.length > 0 && barcodes[0].rawValue) {
+                  handleProcessScan(barcodes[0].rawValue);
+                  // Cooldown pause so it doesn't duplicate
+                  await new Promise((res) => setTimeout(res, 1000));
+                }
+              } catch (e) {
+                // Drop frame silently
+              }
+            }
+
+            if (isRunning) {
+              animationFrameId.current = requestAnimationFrame(renderLoop);
+            }
+          };
+
+          renderLoop();
+        }
+      } catch (err: any) {
+        console.error("Camera start error:", err);
+        setFeedback({
+          type: "error",
+          message: "Camera Notice",
+          subtext: err.message || "Failed to initialize camera.",
+        });
       }
     };
 
-    startScanner();
+    startNativeCamera();
 
     return () => {
-      isMounted = false;
-      stopCameraScanner();
+      isRunning = false;
+      stopCamera();
     };
-  }, [isOpen, activeTab, handleProcessScan]);
+  }, [isOpen, activeTab, isProcessing, handleProcessScan]);
 
-  const stopCameraScanner = async () => {
-    if (qrScannerRef.current && isScannerRunning.current) {
-      try {
-        await qrScannerRef.current.stop();
-        qrScannerRef.current.clear();
-      } catch (err) {
-        // Ignored
-      }
-      isScannerRunning.current = false;
+  const stopCamera = () => {
+    if (animationFrameId.current) {
+      cancelAnimationFrame(animationFrameId.current);
+      animationFrameId.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
     }
   };
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
       <div className="bg-card border border-border w-full max-w-lg rounded-xl shadow-2xl overflow-hidden flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-border">
@@ -306,24 +259,24 @@ export function FlagScannerModal({
           </div>
           <button
             onClick={() => {
-              stopCameraScanner();
+              stopCamera();
               onClose();
             }}
-            className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary cursor-pointer transition"
+            className="p-1 rounded-md text-muted-foreground hover:text-foreground cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Tab Selection */}
+        {/* Tabs */}
         <div className="flex p-2 bg-secondary/30 border-b border-border gap-2">
           <button
             type="button"
             onClick={() => setActiveTab("hardware")}
-            className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold transition cursor-pointer ${
+            className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold cursor-pointer ${
               activeTab === "hardware"
-                ? "bg-primary text-primary-foreground shadow-xs"
-                : "text-muted-foreground hover:text-foreground hover:bg-secondary"
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:text-foreground"
             }`}
           >
             <Barcode className="w-4 h-4" />
@@ -332,10 +285,10 @@ export function FlagScannerModal({
           <button
             type="button"
             onClick={() => setActiveTab("camera")}
-            className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold transition cursor-pointer ${
+            className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold cursor-pointer ${
               activeTab === "camera"
-                ? "bg-primary text-primary-foreground shadow-xs"
-                : "text-muted-foreground hover:text-foreground hover:bg-secondary"
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:text-foreground"
             }`}
           >
             <Camera className="w-4 h-4" />
@@ -343,25 +296,16 @@ export function FlagScannerModal({
           </button>
         </div>
 
-        {/* Scanner Body */}
+        {/* Content */}
         <div className="p-5 flex flex-col items-center justify-center min-h-[300px]">
           {activeTab === "hardware" ? (
-            /* Mode 1: USB / Hardware Scanner Input */
             <div className="w-full flex flex-col items-center text-center space-y-4">
               <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center text-primary">
                 <Barcode className="w-8 h-8 animate-pulse" />
               </div>
-
-              <div>
-                <h3 className="font-semibold text-foreground text-sm">
-                  Ready to Scan Barcode
-                </h3>
-                <p className="text-xs text-muted-foreground max-w-xs mt-1">
-                  Point your USB/Bluetooth handheld barcode scanner at the ID
-                  and pull the trigger.
-                </p>
-              </div>
-
+              <p className="text-xs text-muted-foreground max-w-xs">
+                Scan using your USB/Bluetooth barcode scanner or enter the code.
+              </p>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -372,47 +316,48 @@ export function FlagScannerModal({
                 <input
                   ref={inputRef}
                   type="text"
-                  placeholder="Scan or enter code..."
+                  placeholder="Scan code..."
                   value={barcodeInput}
                   onChange={(e) => setBarcodeInput(e.target.value)}
-                  disabled={isProcessing}
-                  className="flex-1 bg-secondary border border-border rounded-md px-3 py-2 text-sm text-foreground focus:ring-2 focus:ring-primary outline-none"
+                  className="flex-1 bg-secondary border border-border rounded-md px-3 py-2 text-sm text-foreground outline-none"
                   autoFocus
                 />
                 <button
                   type="submit"
                   disabled={isProcessing || !barcodeInput.trim()}
-                  className="bg-primary text-primary-foreground px-4 py-2 rounded-md text-xs font-semibold hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
+                  className="bg-primary text-primary-foreground px-4 py-2 rounded-md text-xs font-semibold"
                 >
                   Enter
                 </button>
               </form>
             </div>
           ) : (
-            /* Mode 2: Camera Scanner */
             <div className="w-full flex flex-col items-center">
-              <div
-                id="reader-element"
-                className="w-full max-w-[320px] aspect-square rounded-lg overflow-hidden border border-border bg-black"
-              />
-              <p className="text-xs text-muted-foreground mt-3 text-center">
-                Align the barcode or QR code inside the viewfinder
+              <div className="relative w-full max-w-[340px] aspect-4/3 rounded-xl overflow-hidden border border-border bg-black">
+                <video
+                  ref={videoRef}
+                  playsInline
+                  muted
+                  className="w-full h-full object-cover"
+                />
+                <div className="absolute inset-x-8 top-1/2 -translate-y-1/2 h-0.5 bg-rose-500 shadow-[0_0_8px_#f43f5e] animate-pulse" />
+              </div>
+              <p className="text-xs text-muted-foreground mt-2">
+                Point red line across the barcode
               </p>
             </div>
           )}
 
-          {/* Processing Indicator */}
           {isProcessing && (
             <div className="mt-4 flex items-center gap-2 text-primary text-xs font-medium">
               <Loader2 className="w-4 h-4 animate-spin" />
-              <span>Verifying and recording attendance...</span>
+              <span>Recording attendance...</span>
             </div>
           )}
 
-          {/* Feedback Display */}
           {feedback && !isProcessing && (
             <div
-              className={`w-full mt-4 p-3.5 rounded-lg border flex items-start gap-3 transition-all ${
+              className={`w-full mt-4 p-3.5 rounded-lg border flex items-start gap-3 ${
                 feedback.type === "success"
                   ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
                   : "bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400"
@@ -428,7 +373,7 @@ export function FlagScannerModal({
                   {feedback.message}
                 </p>
                 {feedback.subtext && (
-                  <p className="text-xs opacity-90 mt-0.5 font-medium truncate">
+                  <p className="text-xs opacity-90 mt-0.5 font-medium">
                     {feedback.subtext}
                   </p>
                 )}
@@ -442,10 +387,10 @@ export function FlagScannerModal({
           <button
             type="button"
             onClick={() => {
-              stopCameraScanner();
+              stopCamera();
               onClose();
             }}
-            className="px-4 py-2 rounded-md bg-secondary text-foreground text-xs font-semibold hover:bg-secondary/80 transition cursor-pointer"
+            className="px-4 py-2 rounded-md bg-secondary text-foreground text-xs font-semibold cursor-pointer"
           >
             Done
           </button>
