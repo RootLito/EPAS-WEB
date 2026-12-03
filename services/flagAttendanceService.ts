@@ -76,3 +76,47 @@ export async function getFlagAttendances(
 
     return completeList;
 }
+
+
+export async function checkExistingFlagAttendance(
+  clientId: string,
+  ceremonyType: string,
+  date: string
+) {
+  const supabase = createClient();
+  const { data, error } = await supabase
+    .from("flag_attendance")
+    .select("id")
+    .eq("client_id", clientId)
+    .eq("ceremony_type", ceremonyType)
+    .eq("scan_date", date)
+    .maybeSingle();
+
+  if (error) {
+    console.error("Error checking existing attendance:", error.message);
+    throw error;
+  }
+  return data;
+}
+
+export async function recordFlagAttendance(data: {
+  client_id: string;
+  code: string;
+  ceremony_type: string;
+  status: string;
+  scan_date: string;
+  scan_time: string;
+}) {
+  const supabase = createClient();
+  const { data: result, error } = await supabase
+    .from("flag_attendance")
+    .insert([data])
+    .select()
+    .single();
+
+  if (error) {
+    console.error("Error recording attendance:", error.message);
+    throw error;
+  }
+  return result;
+}

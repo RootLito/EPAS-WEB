@@ -5,6 +5,7 @@ import {
   FlagAttendanceRow,
 } from "@/services/flagAttendanceService";
 import { FlagAttendanceTable } from "@/app/components/admin/FlagAttendanceTable";
+import { FlagScannerModal } from "@/app/components/admin/FlagScannerModal";
 import { exportFlagAttendanceToExcel } from "@/services/flagExportService";
 import {
   ChevronLeft,
@@ -12,6 +13,7 @@ import {
   Download,
   Loader2,
   Search,
+  ScanBarcode,
 } from "lucide-react";
 import React, { useEffect, useMemo, useState } from "react";
 import { subDays, getDay, getYear, getMonth, getDate } from "date-fns";
@@ -96,6 +98,7 @@ export default function FlagAttendancePage() {
   const [loading, setLoading] = useState(true);
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
 
   useEffect(() => {
     const initialState = getSmartInitialState();
@@ -136,22 +139,20 @@ export default function FlagAttendancePage() {
     return `${selectedYear}-${m}-${d}`;
   }, [selectedYear, monthIndex, selectedDayNum, isClient]);
 
-  useEffect(() => {
+  const fetchFlagLogs = async () => {
     if (!formattedTargetDate) return;
-    const fetchFlagLogs = async () => {
-      setLoading(true);
-      try {
-        const data = await getFlagAttendances(
-          ceremonyType,
-          formattedTargetDate,
-        );
-        setAttendanceList(data);
-      } catch (err) {
-        console.error("Error loading flag attendance:", err);
-      } finally {
-        setLoading(false);
-      }
-    };
+    setLoading(true);
+    try {
+      const data = await getFlagAttendances(ceremonyType, formattedTargetDate);
+      setAttendanceList(data);
+    } catch (err) {
+      console.error("Error loading flag attendance:", err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
     fetchFlagLogs();
     setCurrentPage(1);
   }, [ceremonyType, formattedTargetDate]);
@@ -211,14 +212,25 @@ export default function FlagAttendancePage() {
             Monitor ceremonial flag raising and lowering logs
           </p>
         </div>
-        <button
-          type="button"
-          onClick={handleExport}
-          className="flex items-center gap-2 bg-primary hover:bg-primary/90 text-primary-foreground px-4 py-2.5 rounded-md text-sm font-semibold transition shadow-none self-start sm:self-auto cursor-pointer"
-        >
-          <Download className="w-4 h-4" />
-          Export Excel
-        </button>
+        <div className="flex items-center gap-2.5 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => setIsScannerOpen(true)}
+            className="flex items-center gap-2 bg-primary hover:bg-primary/90 text-primary-foreground px-4 py-2.5 rounded-md text-sm font-semibold transition cursor-pointer"
+          >
+            <ScanBarcode className="w-4 h-4" />
+            Scan Attendance
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExport}
+            className="flex items-center gap-2 bg-secondary hover:bg-secondary/80 text-foreground border border-border px-4 py-2.5 rounded-md text-sm font-semibold transition cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            Export Excel
+          </button>
+        </div>
       </div>
 
       {/* 2. Date and Ceremony Filters Toolbar */}
@@ -370,6 +382,13 @@ export default function FlagAttendancePage() {
           </p>
         </div>
       )}
+
+      <FlagScannerModal
+        isOpen={isScannerOpen}
+        onClose={() => setIsScannerOpen(false)}
+        ceremonyType={ceremonyType}
+        onScanSuccess={fetchFlagLogs}
+      />
     </div>
   );
 }
