@@ -102,7 +102,7 @@ export default function EventIndex() {
           <h1 className="text-2xl font-bold tracking-tight text-foreground">
             Events Management
           </h1>
-          <p className="text-sm text-muted-foreground">
+          <p className="hidden sm:block text-sm text-muted-foreground">
             Create, monitor, and manage BFAR XI's scheduled events
           </p>
         </div>

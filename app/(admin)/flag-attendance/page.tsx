@@ -8,6 +8,7 @@ import { FlagAttendanceTable } from "@/app/components/admin/FlagAttendanceTable"
 import { FlagScannerModal } from "@/app/components/admin/FlagScannerModal";
 import { exportFlagAttendanceToExcel } from "@/services/flagExportService";
 import {
+  Calendar,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -15,84 +16,34 @@ import {
   Search,
   ScanBarcode,
 } from "lucide-react";
-import React, { useEffect, useMemo, useState } from "react";
-import { subDays, getDay, getYear, getMonth, getDate } from "date-fns";
-
-const MONTHS = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December",
-];
+import React, {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useCallback,
+} from "react";
 
 const STATUS_PILLS = [
   { id: "All Status", label: "All Status", dotColor: null },
-  { id: "Present", label: "Present / On Time", dotColor: "bg-emerald-500" },
-  { id: "Absent", label: "Late / Absent", dotColor: "bg-rose-500" },
+  { id: "Present", label: "Present", dotColor: "bg-emerald-500" },
+  { id: "Did Not Attend", label: "Did Not Attend", dotColor: "bg-rose-500" },
 ];
-
-const currentYearNum = new Date().getFullYear();
-const YEARS = Array.from({ length: 3 }, (_, i) => String(currentYearNum - i));
-
-function getDatesForDayType(
-  year: number,
-  monthIndex: number,
-  dayType: "Monday" | "Friday",
-): number[] {
-  const dates: number[] = [];
-  const targetDay = dayType === "Monday" ? 1 : 5;
-  const dateObj = new Date(year, monthIndex, 1);
-
-  while (dateObj.getMonth() === monthIndex) {
-    if (dateObj.getDay() === targetDay) {
-      dates.push(dateObj.getDate());
-    }
-    dateObj.setDate(dateObj.getDate() + 1);
-  }
-  return dates;
-}
-
-function getSmartInitialState() {
-  const now = new Date();
-  let targetDate = new Date(now);
-  const dayOfWeek = getDay(now);
-
-  if (dayOfWeek >= 2 && dayOfWeek <= 4) {
-    targetDate = subDays(now, dayOfWeek - 1);
-  } else if (dayOfWeek === 6) {
-    targetDate = subDays(now, 1);
-  } else if (dayOfWeek === 0) {
-    targetDate = subDays(now, 2);
-  }
-
-  const chosenYear = String(getYear(targetDate));
-  const chosenMonth = MONTHS[getMonth(targetDate)];
-  const chosenDayType: "Monday" | "Friday" =
-    getDay(targetDate) === 5 ? "Friday" : "Monday";
-  const chosenDayNum = getDate(targetDate);
-
-  return { chosenYear, chosenMonth, chosenDayType, chosenDayNum };
-}
 
 export default function FlagAttendancePage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedStatusTab, setSelectedStatusTab] = useState("All Status");
 
-  const [selectedYear, setSelectedYear] = useState<string>("2026");
-  const [selectedMonth, setSelectedMonth] = useState<string>("October");
-  const [selectedDayType, setSelectedDayType] = useState<"Monday" | "Friday">(
-    "Friday",
-  );
-  const [selectedDayNum, setSelectedDayNum] = useState<number>(23);
-  const [isClient, setIsClient] = useState(false);
+  const [selectedDate, setSelectedDate] = useState<string>("");
+
+  useEffect(() => {
+    setSelectedDate(new Date().toISOString().split("T")[0]);
+  }, []);
+
+  // Default to Raising
+  const [ceremonyType, setCeremonyType] = useState<
+    "Flag Raising" | "Flag Lowering"
+  >("Flag Raising");
 
   const [attendanceList, setAttendanceList] = useState<FlagAttendanceRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -100,79 +51,56 @@ export default function FlagAttendancePage() {
   const itemsPerPage = 10;
   const [isScannerOpen, setIsScannerOpen] = useState(false);
 
-  useEffect(() => {
-    const initialState = getSmartInitialState();
-    setSelectedYear(initialState.chosenYear);
-    setSelectedMonth(initialState.chosenMonth);
-    setSelectedDayType(initialState.chosenDayType);
-    setSelectedDayNum(initialState.chosenDayNum);
-    setIsClient(true);
-  }, []);
+  const dateInputRef = useRef<HTMLInputElement>(null);
 
-  const ceremonyType =
-    selectedDayType === "Monday" ? "Flag Raising" : "Flag Lowering";
+  // Formatted date string for the button display
+  const formattedDateDisplay = useMemo(() => {
+    if (!selectedDate) return "Loading date...";
+    const [year, month, day] = selectedDate.split("-").map(Number);
+    return new Date(year, month - 1, day).toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+  }, [selectedDate]);
 
-  const monthIndex = MONTHS.indexOf(selectedMonth);
-  const availableDates = useMemo(() => {
-    if (monthIndex === -1) return [];
-    return getDatesForDayType(
-      parseInt(selectedYear, 10),
-      monthIndex,
-      selectedDayType,
-    );
-  }, [selectedYear, monthIndex, selectedDayType]);
+  const handleDateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!e.target.value) return;
+    setSelectedDate(e.target.value);
+  };
 
-  useEffect(() => {
-    if (
-      isClient &&
-      availableDates.length > 0 &&
-      !availableDates.includes(selectedDayNum)
-    ) {
-      setSelectedDayNum(availableDates[0]);
-    }
-  }, [availableDates, isClient]);
-
-  const formattedTargetDate = useMemo(() => {
-    if (!isClient || monthIndex === -1) return "";
-    const m = String(monthIndex + 1).padStart(2, "0");
-    const d = String(selectedDayNum).padStart(2, "0");
-    return `${selectedYear}-${m}-${d}`;
-  }, [selectedYear, monthIndex, selectedDayNum, isClient]);
-
-  const fetchFlagLogs = async () => {
-    if (!formattedTargetDate) return;
+  const fetchFlagLogs = useCallback(async () => {
+    if (!selectedDate) return;
     setLoading(true);
     try {
-      const data = await getFlagAttendances(ceremonyType, formattedTargetDate);
+      const data = await getFlagAttendances(ceremonyType, selectedDate);
       setAttendanceList(data);
     } catch (err) {
       console.error("Error loading flag attendance:", err);
     } finally {
       setLoading(false);
     }
-  };
+  }, [ceremonyType, selectedDate]);
 
   useEffect(() => {
     fetchFlagLogs();
     setCurrentPage(1);
-  }, [ceremonyType, formattedTargetDate]);
+  }, [fetchFlagLogs]);
 
   const filteredData = useMemo(() => {
     return attendanceList.filter((item) => {
       const name = item.user?.fullname?.toLowerCase() || "";
       const office = item.user?.office?.toLowerCase() || "";
-      const query = searchQuery.toLowerCase();
+      const query = searchQuery.toLowerCase().trim();
       const matchesSearch = name.includes(query) || office.includes(query);
 
       let matchesStatus = true;
       if (selectedStatusTab === "Present") {
+        matchesStatus = item.status.toLowerCase() === "present";
+      } else if (selectedStatusTab === "Did Not Attend") {
         matchesStatus =
-          item.status.toLowerCase() === "present" ||
-          item.status.toLowerCase() === "on time";
-      } else if (selectedStatusTab === "Absent") {
-        matchesStatus =
-          item.status.toLowerCase() === "absent" ||
-          item.status.toLowerCase() === "late";
+          item.status.toLowerCase() === "did not attend" ||
+          item.status.toLowerCase() === "absent";
       }
 
       return matchesSearch && matchesStatus;
@@ -187,14 +115,15 @@ export default function FlagAttendancePage() {
 
   const handleExport = () => {
     if (attendanceList.length === 0) return;
+    const [year, month, day] = selectedDate.split("-");
 
     exportFlagAttendanceToExcel(
       {
         ceremonyType,
-        month: selectedMonth,
-        dayNum: selectedDayNum,
-        year: selectedYear,
-        formattedDate: formattedTargetDate,
+        month,
+        dayNum: Number(day),
+        year,
+        formattedDate: selectedDate,
       },
       attendanceList,
     );
@@ -202,21 +131,21 @@ export default function FlagAttendancePage() {
 
   return (
     <div className="space-y-6">
-      {/* 1. Header (1:1 with EventIndex Header) */}
+      {/* 1. Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-foreground">
             Flag Attendance
           </h1>
-          <p className="text-sm text-muted-foreground">
+          <p className="hidden sm:block text-sm text-muted-foreground">
             Monitor ceremonial flag raising and lowering logs
           </p>
         </div>
-        <div className="flex items-center gap-2.5 self-start sm:self-auto">
+        <div className="w-full sm:w-auto flex items-center gap-2.5 self-start sm:self-auto">
           <button
             type="button"
             onClick={() => setIsScannerOpen(true)}
-            className="flex items-center gap-2 bg-primary hover:bg-primary/90 text-primary-foreground px-4 py-2.5 rounded-md text-sm font-semibold transition cursor-pointer"
+            className="flex w-1/2 sm:w-auto items-center justify-center gap-2 bg-primary hover:bg-primary/90 text-primary-foreground px-4 py-2.5 rounded-md text-sm font-semibold transition cursor-pointer whitespace-nowrap"
           >
             <ScanBarcode className="w-4 h-4" />
             Scan Attendance
@@ -225,7 +154,7 @@ export default function FlagAttendancePage() {
           <button
             type="button"
             onClick={handleExport}
-            className="flex items-center gap-2 bg-secondary hover:bg-secondary/80 text-foreground border border-border px-4 py-2.5 rounded-md text-sm font-semibold transition cursor-pointer"
+            className="flex w-1/2 sm:w-auto items-center justify-center gap-2 bg-secondary hover:bg-secondary/80 text-foreground border border-border px-4 py-2.5 rounded-md text-sm font-semibold transition cursor-pointer whitespace-nowrap"
           >
             <Download className="w-4 h-4" />
             Export Excel
@@ -234,9 +163,9 @@ export default function FlagAttendancePage() {
       </div>
 
       {/* 2. Date and Ceremony Filters Toolbar */}
-      <div className="flex flex-col xl:flex-row items-stretch xl:items-center gap-3">
-        {/* Search Input (EventIndex styling) */}
-        <div className="flex items-center w-full xl:max-w-sm bg-card border border-border px-4 py-2.5 rounded-md text-foreground shadow-none">
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+        {/* Search Input */}
+        <div className="flex items-center flex-1 sm:max-w-sm bg-card border border-border px-4 py-2.5 rounded-md text-foreground shadow-none">
           <Search className="w-4 h-4 text-muted-foreground shrink-0" />
           <input
             type="text"
@@ -247,69 +176,52 @@ export default function FlagAttendancePage() {
           />
         </div>
 
-        {/* Ceremony Type Selector */}
-        <div className="w-full xl:w-52">
-          <select
-            value={selectedDayType}
-            onChange={(e) => setSelectedDayType(e.target.value as any)}
-            className="w-full bg-card border border-border px-4 py-2.5 rounded-md text-foreground text-sm font-medium outline-none cursor-pointer shadow-none"
-          >
-            <option value="Monday" className="bg-card text-foreground">
-              Monday (Raising)
-            </option>
-            <option value="Friday" className="bg-card text-foreground">
-              Friday (Lowering)
-            </option>
-          </select>
-        </div>
+        {/* Date Button + Ceremony Type Selector */}
+        <div className="flex items-center gap-3">
+          {/* Native Date Picker Trigger */}
+          <div className="relative flex-1 sm:flex-initial">
+            <button
+              type="button"
+              onClick={() => dateInputRef.current?.showPicker()}
+              className="w-full sm:w-auto flex items-center justify-center gap-2 bg-card border border-border px-4 py-2.5 rounded-md text-foreground text-sm font-medium hover:bg-secondary/60 transition cursor-pointer shadow-none whitespace-nowrap"
+            >
+              <Calendar className="w-4 h-4 text-muted-foreground shrink-0" />
+              <span>{formattedDateDisplay}</span>
+            </button>
 
-        {/* Month Selector */}
-        <div className="w-full xl:w-44">
-          <select
-            value={selectedMonth}
-            onChange={(e) => setSelectedMonth(e.target.value)}
-            className="w-full bg-card border border-border px-4 py-2.5 rounded-md text-foreground text-sm font-medium outline-none cursor-pointer shadow-none"
-          >
-            {MONTHS.map((m) => (
-              <option key={m} value={m} className="bg-card text-foreground">
-                {m}
-              </option>
-            ))}
-          </select>
-        </div>
+            <input
+              ref={dateInputRef}
+              type="date"
+              value={selectedDate}
+              onChange={handleDateChange}
+              className="sr-only"
+              tabIndex={-1}
+            />
+          </div>
 
-        {/* Day Selector */}
-        <div className="w-full xl:w-28">
-          <select
-            value={selectedDayNum}
-            onChange={(e) => setSelectedDayNum(Number(e.target.value))}
-            className="w-full bg-card border border-border px-4 py-2.5 rounded-md text-foreground text-sm font-medium outline-none cursor-pointer shadow-none"
-          >
-            {availableDates.map((d) => (
-              <option key={d} value={d} className="bg-card text-foreground">
-                {d}
+          {/* Ceremony Type Selector (Just Raising & Lowering) */}
+          <div className="flex-1 sm:w-44">
+            <select
+              value={ceremonyType}
+              onChange={(e) =>
+                setCeremonyType(
+                  e.target.value as "Flag Raising" | "Flag Lowering",
+                )
+              }
+              className="w-full bg-card border border-border px-4 py-2.5 rounded-md text-foreground text-sm font-medium outline-none cursor-pointer shadow-none"
+            >
+              <option value="Flag Raising" className="bg-card text-foreground">
+                Raising
               </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Year Selector */}
-        <div className="w-full xl:w-28">
-          <select
-            value={selectedYear}
-            onChange={(e) => setSelectedYear(e.target.value)}
-            className="w-full bg-card border border-border px-4 py-2.5 rounded-md text-foreground text-sm font-medium outline-none cursor-pointer shadow-none"
-          >
-            {YEARS.map((y) => (
-              <option key={y} value={y} className="bg-card text-foreground">
-                {y}
+              <option value="Flag Lowering" className="bg-card text-foreground">
+                Lowering
               </option>
-            ))}
-          </select>
+            </select>
+          </div>
         </div>
       </div>
 
-      {/* 3. Status Filter Tabs (matching EventIndex's FILTER_TABS pill style) */}
+      {/* 3. Status Filter Tabs */}
       <div className="flex gap-2 overflow-x-auto pb-1">
         {STATUS_PILLS.map((pill) => {
           const isActive = selectedStatusTab === pill.id;
@@ -383,10 +295,12 @@ export default function FlagAttendancePage() {
         </div>
       )}
 
+      {/* 5. Scanner Modal */}
       <FlagScannerModal
         isOpen={isScannerOpen}
         onClose={() => setIsScannerOpen(false)}
         ceremonyType={ceremonyType}
+        targetDate={selectedDate}
         onScanSuccess={fetchFlagLogs}
       />
     </div>

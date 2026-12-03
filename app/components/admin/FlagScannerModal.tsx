@@ -19,6 +19,7 @@ interface FlagScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
   ceremonyType: "Flag Raising" | "Flag Lowering";
+  targetDate?: string;
   onScanSuccess?: () => void;
 }
 
@@ -26,6 +27,7 @@ export function FlagScannerModal({
   isOpen,
   onClose,
   ceremonyType,
+  targetDate,
   onScanSuccess,
 }: FlagScannerModalProps) {
   const [activeTab, setActiveTab] = useState<"hardware" | "camera">("hardware");
@@ -40,14 +42,14 @@ export function FlagScannerModal({
   const [barcodeInput, setBarcodeInput] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Camera Elements
+  // ZXing Camera References
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const animationFrameId = useRef<number | null>(null);
+  const controlsRef = useRef<any>(null);
+  const lastScannedTime = useRef<number>(0);
 
-  // 1. Auto-detect Phone vs Computer
+  // 1. Auto-detect Phone vs Computer on open
   useEffect(() => {
-    if (typeof window !== "undefined") {
+    if (typeof window !== "undefined" && isOpen) {
       const isMobile =
         /android|iphone|ipad|ipod/i.test(navigator.userAgent) ||
         (navigator.maxTouchPoints > 1 && window.innerWidth < 768);
@@ -55,12 +57,30 @@ export function FlagScannerModal({
     }
   }, [isOpen]);
 
-  // Keep input focused when in Hardware mode
+  // Keep focus on input in Hardware mode
   useEffect(() => {
     if (isOpen && activeTab === "hardware") {
       setTimeout(() => inputRef.current?.focus(), 150);
     }
   }, [isOpen, activeTab]);
+
+  // Auto-dismiss notification after 3.5 seconds
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = setTimeout(() => {
+      setFeedback(null);
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+
+  // Clear state when closing
+  useEffect(() => {
+    if (!isOpen) {
+      setFeedback(null);
+      setBarcodeInput("");
+      stopCamera();
+    }
+  }, [isOpen]);
 
   // 2. Attendance Processor
   const handleProcessScan = useCallback(
@@ -73,9 +93,10 @@ export function FlagScannerModal({
 
       try {
         const supabase = createClient();
-        const today = new Date().toISOString().split("T")[0];
+        const scanDate = targetDate || new Date().toISOString().split("T")[0];
         const currentTime = new Date().toTimeString().split(" ")[0];
 
+        // 1. Find user by code
         const { data: user, error: userErr } = await supabase
           .from("users")
           .select("*")
@@ -91,43 +112,36 @@ export function FlagScannerModal({
           return;
         }
 
+        // 2. Check if already scanned today
         const existing = await checkExistingFlagAttendance(
           user.id,
           ceremonyType,
-          today
+          scanDate,
         );
 
         if (existing) {
           setFeedback({
             type: "error",
             message: "Already Scanned",
-            subtext: `${user.fullname} has already logged for today's ${ceremonyType}.`,
+            subtext: `${user.fullname} has already logged for this session.`,
           });
           return;
         }
 
-        let status = "Present";
-        const [hours, mins] = currentTime.split(":").map(Number);
-        if (
-          ceremonyType === "Flag Raising" &&
-          (hours > 8 || (hours === 8 && mins > 0))
-        ) {
-          status = "Late";
-        }
-
+        // 3. Strictly save as "Present"
         await recordFlagAttendance({
           client_id: user.id,
           code: user.code,
           ceremony_type: ceremonyType,
-          status: status,
-          scan_date: today,
+          status: "Present",
+          scan_date: scanDate,
           scan_time: currentTime,
         });
 
         setFeedback({
           type: "success",
           message: `${user.fullname}`,
-          subtext: `${user.office || "BFAR"} • Marked as ${status}`,
+          subtext: `${user.office || "BFAR"} • Marked as Present`,
         });
 
         onScanSuccess?.();
@@ -145,100 +159,91 @@ export function FlagScannerModal({
         }
       }
     },
-    [ceremonyType, isProcessing, activeTab, onScanSuccess]
+    [ceremonyType, targetDate, isProcessing, activeTab, onScanSuccess],
   );
 
-  // 3. Fast Native Barcode Detection Loop (No external libraries)
+  // 3. ZXing Scanner (Dynamic Client-Only Import: fixes Turbopack & SSR on iOS/Android)
   useEffect(() => {
     if (!isOpen || activeTab !== "camera") {
       stopCamera();
       return;
     }
 
-    let isRunning = true;
+    let isMounted = true;
 
-    const startNativeCamera = async () => {
+    const startZxing = async () => {
       try {
-        if (!("BarcodeDetector" in window)) {
-          throw new Error(
-            "Native BarcodeDetector is not supported in this browser. Please use Chrome on Android or enable Barcode Detection in Safari Advanced Settings."
-          );
-        }
+        // Dynamically import so Next.js SSR doesn't fail
+        const [
+          { BrowserMultiFormatReader },
+          { DecodeHintType, BarcodeFormat },
+        ] = await Promise.all([
+          import("@zxing/browser"),
+          import("@zxing/library"),
+        ]);
 
-        // @ts-ignore - native browser API
-        const detector = new window.BarcodeDetector({
-          formats: ["code_128", "code_39", "ean_13", "upc_a", "qr_code"],
-        });
+        if (!isMounted || !videoRef.current) return;
 
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: "environment" },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
+        const hints = new Map();
+        const formats = [
+          BarcodeFormat.CODE_128,
+          BarcodeFormat.CODE_39,
+          BarcodeFormat.EAN_13,
+          BarcodeFormat.UPC_A,
+          BarcodeFormat.QR_CODE,
+        ];
+        hints.set(DecodeHintType.POSSIBLE_FORMATS, formats);
+        hints.set(DecodeHintType.TRY_HARDER, true);
+
+        const codeReader = new BrowserMultiFormatReader(hints);
+
+        const controls = await codeReader.decodeFromConstraints(
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
           },
-          audio: false,
-        });
-
-        streamRef.current = stream;
-
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-
-          // 60fps Native Loop
-          const renderLoop = async () => {
-            if (!isRunning) return;
-
-            if (
-              videoRef.current &&
-              videoRef.current.readyState >= 2 &&
-              !isProcessing
-            ) {
-              try {
-                const barcodes = await detector.detect(videoRef.current);
-                if (barcodes.length > 0 && barcodes[0].rawValue) {
-                  handleProcessScan(barcodes[0].rawValue);
-                  // Cooldown pause so it doesn't duplicate
-                  await new Promise((res) => setTimeout(res, 1000));
-                }
-              } catch (e) {
-                // Drop frame silently
+          videoRef.current,
+          (result) => {
+            if (result && isMounted) {
+              const now = Date.now();
+              if (now - lastScannedTime.current > 1500) {
+                lastScannedTime.current = now;
+                handleProcessScan(result.getText());
               }
             }
+          },
+        );
 
-            if (isRunning) {
-              animationFrameId.current = requestAnimationFrame(renderLoop);
-            }
-          };
-
-          renderLoop();
-        }
+        controlsRef.current = controls;
       } catch (err: any) {
-        console.error("Camera start error:", err);
+        console.error("ZXing camera error:", err);
         setFeedback({
           type: "error",
           message: "Camera Notice",
-          subtext: err.message || "Failed to initialize camera.",
+          subtext: err.message || "Unable to access the camera.",
         });
       }
     };
 
-    startNativeCamera();
+    const timer = setTimeout(() => {
+      startZxing();
+    }, 200);
 
     return () => {
-      isRunning = false;
+      clearTimeout(timer);
+      isMounted = false;
       stopCamera();
     };
-  }, [isOpen, activeTab, isProcessing, handleProcessScan]);
+  }, [isOpen, activeTab, handleProcessScan]);
 
   const stopCamera = () => {
-    if (animationFrameId.current) {
-      cancelAnimationFrame(animationFrameId.current);
-      animationFrameId.current = null;
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
+    if (controlsRef.current) {
+      controlsRef.current.stop();
+      controlsRef.current = null;
     }
   };
 
@@ -254,7 +259,7 @@ export function FlagScannerModal({
               Scan Flag Attendance
             </h2>
             <p className="text-xs text-muted-foreground">
-              {ceremonyType} • Today's Session
+              {ceremonyType} • {targetDate || "Selected Date"}
             </p>
           </div>
           <button
@@ -275,24 +280,24 @@ export function FlagScannerModal({
             onClick={() => setActiveTab("hardware")}
             className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold cursor-pointer ${
               activeTab === "hardware"
-                ? "bg-primary text-primary-foreground"
+                ? "bg-[#234371] text-white"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
             <Barcode className="w-4 h-4" />
-            Barcode Gun (Computer)
+            Barcode Scanner
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("camera")}
             className={`flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold cursor-pointer ${
               activeTab === "camera"
-                ? "bg-primary text-primary-foreground"
+                ? "bg-[#234371] text-white"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
             <Camera className="w-4 h-4" />
-            Phone / Camera
+            Phone Camera
           </button>
         </div>
 
@@ -325,7 +330,7 @@ export function FlagScannerModal({
                 <button
                   type="submit"
                   disabled={isProcessing || !barcodeInput.trim()}
-                  className="bg-primary text-primary-foreground px-4 py-2 rounded-md text-xs font-semibold"
+                  className="bg-[#234371] text-white px-4 py-2 rounded-md text-xs font-semibold"
                 >
                   Enter
                 </button>
@@ -333,11 +338,13 @@ export function FlagScannerModal({
             </div>
           ) : (
             <div className="w-full flex flex-col items-center">
+              {/* iOS Safari compliant video */}
               <div className="relative w-full max-w-[340px] aspect-4/3 rounded-xl overflow-hidden border border-border bg-black">
                 <video
                   ref={videoRef}
                   playsInline
                   muted
+                  autoPlay
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute inset-x-8 top-1/2 -translate-y-1/2 h-0.5 bg-rose-500 shadow-[0_0_8px_#f43f5e] animate-pulse" />
@@ -349,7 +356,7 @@ export function FlagScannerModal({
           )}
 
           {isProcessing && (
-            <div className="mt-4 flex items-center gap-2 text-primary text-xs font-medium">
+            <div className="mt-4 flex items-center gap-2 text-[#234371] text-xs font-medium">
               <Loader2 className="w-4 h-4 animate-spin" />
               <span>Recording attendance...</span>
             </div>

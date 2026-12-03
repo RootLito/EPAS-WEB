@@ -97,10 +97,10 @@ export default function Sidebar() {
             )}
           </button>
           <div>
-            <h1 className="text-sm font-black text-foreground leading-none">
+            <h1 className="text-lg font-black text-foreground leading-none">
               BFAR XI EPAS
             </h1>
-            <p className="text-[10px] text-muted-foreground">Admin Portal</p>
+            <p className="text-xs text-muted-foreground">Admin Portal</p>
           </div>
         </div>
 
@@ -108,7 +108,7 @@ export default function Sidebar() {
         <img
           src="/bfar.png"
           alt="BFAR Logo"
-          className="w-10 h-10 sm:w-10 sm:h-10 object-contain"
+          className="w-12 h-12 sm:w-10 sm:h-10 object-contain"
         />
       </div>
 

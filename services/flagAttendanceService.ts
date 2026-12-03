@@ -50,10 +50,13 @@ export async function getFlagAttendances(
     // 3. Map attendance records
     const attendanceMap = new Map();
     (attendanceRecords || []).forEach((record) => {
-        attendanceMap.set(`${record.client_id}_${record.ceremony_type}_${record.scan_date}`, record);
+        attendanceMap.set(
+            `${record.client_id}_${record.ceremony_type}_${record.scan_date}`,
+            record
+        );
     });
 
-    // 4. Merge users with attendance or default to Absent
+    // 4. Merge users with attendance or default to "Did Not Attend"
     const completeList: FlagAttendanceRow[] = (users || []).map((user) => {
         const key = `${user.id}_${ceremonyType}_${targetDate}`;
         const existingRecord = attendanceMap.get(key);
@@ -63,11 +66,11 @@ export async function getFlagAttendances(
         }
 
         return {
-            id: `absent-${user.id}-${targetDate}`,
+            id: `unattended-${user.id}-${targetDate}`,
             client_id: user.id,
             code: user.code || "",
             ceremony_type: ceremonyType,
-            status: "Absent",
+            status: "Did Not Attend", // Saved only as Did Not Attend
             scan_date: targetDate,
             scan_time: "",
             user: user,
@@ -77,46 +80,45 @@ export async function getFlagAttendances(
     return completeList;
 }
 
-
 export async function checkExistingFlagAttendance(
-  clientId: string,
-  ceremonyType: string,
-  date: string
+    clientId: string,
+    ceremonyType: string,
+    date: string
 ) {
-  const supabase = createClient();
-  const { data, error } = await supabase
-    .from("flag_attendance")
-    .select("id")
-    .eq("client_id", clientId)
-    .eq("ceremony_type", ceremonyType)
-    .eq("scan_date", date)
-    .maybeSingle();
+    const supabase = createClient();
+    const { data, error } = await supabase
+        .from("flag_attendance")
+        .select("id")
+        .eq("client_id", clientId)
+        .eq("ceremony_type", ceremonyType)
+        .eq("scan_date", date)
+        .maybeSingle();
 
-  if (error) {
-    console.error("Error checking existing attendance:", error.message);
-    throw error;
-  }
-  return data;
+    if (error) {
+        console.error("Error checking existing attendance:", error.message);
+        throw error;
+    }
+    return data;
 }
 
 export async function recordFlagAttendance(data: {
-  client_id: string;
-  code: string;
-  ceremony_type: string;
-  status: string;
-  scan_date: string;
-  scan_time: string;
+    client_id: string;
+    code: string;
+    ceremony_type: string;
+    status: string;
+    scan_date: string;
+    scan_time: string;
 }) {
-  const supabase = createClient();
-  const { data: result, error } = await supabase
-    .from("flag_attendance")
-    .insert([data])
-    .select()
-    .single();
+    const supabase = createClient();
+    const { data: result, error } = await supabase
+        .from("flag_attendance")
+        .insert([data])
+        .select()
+        .single();
 
-  if (error) {
-    console.error("Error recording attendance:", error.message);
-    throw error;
-  }
-  return result;
+    if (error) {
+        console.error("Error recording attendance:", error.message);
+        throw error;
+    }
+    return result;
 }

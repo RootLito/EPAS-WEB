@@ -24,15 +24,17 @@ export function FlagAttendanceTable({ data }: FlagAttendanceTableProps) {
               item.status.toLowerCase() === "present" ||
               item.status.toLowerCase() === "on time";
 
+            const displayStatus = isPresent ? "Present" : "Did Not Attend";
+
             return (
               <tr key={item.id} className="hover:bg-secondary/40 transition">
-                {/* Soft Status Pill Badge */}
+                {/* Status Indicator Pill */}
                 <td className="px-5 py-3.5 whitespace-nowrap">
                   <span
-                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border ${
                       isPresent
-                        ? "bg-emerald-50/80 text-emerald-700 border-emerald-200/60 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20"
-                        : "bg-rose-50/80 text-rose-700 border-rose-200/60 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20"
+                        ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20 dark:text-emerald-400"
+                        : "bg-rose-500/10 text-rose-600 border-rose-500/20 dark:text-rose-400"
                     }`}
                   >
                     <span
@@ -42,7 +44,7 @@ export function FlagAttendanceTable({ data }: FlagAttendanceTableProps) {
                           : "bg-rose-500 dark:bg-rose-400"
                       }`}
                     />
-                    {item.status}
+                    {displayStatus}
                   </span>
                 </td>
                 <td className="px-5 py-3.5 font-bold text-foreground whitespace-nowrap">

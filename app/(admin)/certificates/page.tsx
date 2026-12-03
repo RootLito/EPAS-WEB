@@ -89,7 +89,7 @@ export default function CertificatesPage() {
           <h1 className="text-2xl font-bold tracking-tight text-foreground">
             Event Certificates
           </h1>
-          <p className="text-sm text-muted-foreground">
+          <p className="hidden sm:block text-sm text-muted-foreground">
             Manage, view, and organize certificates added into the system
           </p>
         </div>

@@ -114,7 +114,7 @@ export default function AdminDashboardPage() {
             >
               <div className="flex items-start justify-between gap-2">
                 {/* Text wraps underneath cleanly without cutting off */}
-                <h3 className="text-xs sm:text-sm font-bold text-foreground leading-snug break-words">
+                <h3 className="text-md sm:text-sm font-bold text-foreground leading-snug break-words">
                   {stat.name}
                 </h3>
                 <div

@@ -211,7 +211,7 @@ export default function EventAttendancePage() {
           <h1 className="text-2xl font-bold tracking-tight text-foreground">
             Event Attendance
           </h1>
-          <p className="text-sm text-muted-foreground">
+          <p className="hidden sm:block text-sm text-muted-foreground">
             Track participant check-ins and logs for scheduled events
           </p>
         </div>

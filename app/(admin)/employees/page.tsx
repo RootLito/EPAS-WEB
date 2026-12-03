@@ -52,7 +52,7 @@ export default function EmployeePage() {
         <h1 className="text-2xl font-bold tracking-tight text-foreground">
           Employees Management
         </h1>
-        <p className="text-sm text-muted-foreground">
+        <p className="hidden sm:block text-sm text-muted-foreground">
           View list of registered employee accounts and profiles
         </p>
       </div>
